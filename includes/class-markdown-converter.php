@@ -27,6 +27,52 @@ defined( 'ABSPATH' ) || exit;
 final class Markdown_Converter {
 
 	/**
+	 * Elements whose Markdown starts on a line of its own: the block
+	 * elements convert_node() emits as Markdown blocks, and the containers
+	 * that hold them. Used by convert_children() to start each one on a new
+	 * block and by is_line_start_whitespace(). Elements not listed (inline
+	 * ones such as <span>, or unknown ones) are treated as inline.
+	 *
+	 * @var string[]
+	 */
+	private const BLOCK_ELEMENTS = array(
+		'address',
+		'article',
+		'aside',
+		'blockquote',
+		'body',
+		'dd',
+		'details',
+		'div',
+		'dl',
+		'dt',
+		'fieldset',
+		'figcaption',
+		'figure',
+		'footer',
+		'form',
+		'h1',
+		'h2',
+		'h3',
+		'h4',
+		'h5',
+		'h6',
+		'header',
+		'hgroup',
+		'hr',
+		'li',
+		'main',
+		'nav',
+		'ol',
+		'p',
+		'pre',
+		'section',
+		'summary',
+		'table',
+		'ul',
+	);
+
+	/**
 	 * Converts an HTML fragment (as produced by `the_content`) to Markdown.
 	 *
 	 * @param string $html Rendered HTML.
@@ -77,6 +123,14 @@ final class Markdown_Converter {
 	 * inserted after each common block-level closing tag (and for `<br>`)
 	 * before stripping.
 	 *
+	 * HTML character references (`&amp;`, `&#8217;`, ...) are deliberately
+	 * left as they are, unlike to_plain_text(): this is convert()'s output,
+	 * i.e. Markdown, and CommonMark already reads a character reference in
+	 * text as the character it stands for — `AT&amp;T` is correct Markdown
+	 * for "AT&T". Decoding here would instead turn an article's literal
+	 * `&lt;tag&gt;` text into raw HTML inside the Markdown, which a consumer
+	 * rendering that Markdown to HTML would treat as markup.
+	 *
 	 * @param string $html Rendered HTML.
 	 * @return string
 	 */
@@ -98,11 +152,17 @@ final class Markdown_Converter {
 	 * of relying on regexing tag boundaries in a flat string) — both wrap
 	 * strip_with_block_breaks().
 	 *
+	 * Unlike fallback_plain_text(), it also decodes HTML character
+	 * references: `the_content` output is full of them (wptexturize alone
+	 * turns every `'`/`"` into `&#8217;`/`&#8220;`...), and in text that is
+	 * not Markdown nothing downstream would ever decode `AT&amp;T` back to
+	 * "AT&T" for search/embedding.
+	 *
 	 * @param string $html Rendered HTML.
 	 * @return string
 	 */
 	public static function to_plain_text( string $html ): string {
-		return self::strip_with_block_breaks( $html );
+		return self::strip_with_block_breaks( $html, true );
 	}
 
 	/**
@@ -119,15 +179,24 @@ final class Markdown_Converter {
 	 * genuinely distinct cell values corrupted into one for full-text
 	 * search/embedding purposes (Codex review).
 	 *
-	 * @param string $html Rendered HTML.
+	 * Character references are decoded only after the tags are stripped:
+	 * decoding first would turn an article's literal `&lt;br&gt;` text into
+	 * a real tag, which the break insertion and stripping would then act on.
+	 *
+	 * @param string $html            Rendered HTML.
+	 * @param bool   $decode_entities Whether to decode HTML character references.
 	 * @return string
 	 */
-	private static function strip_with_block_breaks( string $html ): string {
+	private static function strip_with_block_breaks( string $html, bool $decode_entities = false ): string {
 		$with_breaks = (string) preg_replace( '#</(?:p|div|h[1-6]|li|blockquote|pre|tr|table|ul|ol)>#i', "$0\n\n", $html );
 		$with_breaks = (string) preg_replace( '#</(?:td|th)>#i', '$0 ', $with_breaks );
 		$with_breaks = (string) preg_replace( '#<br\s*/?>#i', "\n", $with_breaks );
 
 		$plain = wp_strip_all_tags( $with_breaks );
+
+		if ( $decode_entities ) {
+			$plain = html_entity_decode( $plain, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8' );
+		}
 
 		return trim( (string) preg_replace( "/\n{3,}/", "\n\n", $plain ) );
 	}
@@ -143,10 +212,160 @@ final class Markdown_Converter {
 		$out = '';
 
 		foreach ( $node->childNodes as $child ) {
-			$out .= self::convert_node( $child, $indent );
+			if ( self::is_line_start_whitespace( $child, $node, $out ) ) {
+				continue;
+			}
+
+			if ( self::starts_new_block( $child, $node ) ) {
+				$out = self::end_block( $out );
+			}
+
+			$markdown = self::convert_node( $child, $indent );
+
+			// Inline content that starts a line can start Markdown syntax
+			// there, which only the <p>/<li>/<blockquote> branches escaped:
+			// text directly in a <div> after inline content became
+			// "prefix\n\n# literal" once end_block() separated them — a
+			// heading (Codex review G2-1) — and the same text wrapped in a
+			// <span> after a block did too (G3-1).
+			if ( self::is_inline_content( $child ) && self::at_line_start( $node, $out ) ) {
+				$markdown = self::escape_line_start( ltrim( $markdown, ' ' ) );
+			}
+
+			$out .= $markdown;
 		}
 
 		return $out;
+	}
+
+	/**
+	 * Whether a node is inline content whose output escape_line_start()
+	 * applies to when it starts a line: text, or an element that isn't a
+	 * block. A <br> is left alone — its output is the "  " that marks the
+	 * hard break, which ltrim() would remove.
+	 *
+	 * @param \DOMNode $node Node to check.
+	 * @return bool
+	 */
+	private static function is_inline_content( \DOMNode $node ): bool {
+		if ( $node instanceof \DOMText ) {
+			return true;
+		}
+
+		return $node instanceof \DOMElement && ! self::is_block_element( $node ) && 'br' !== strtolower( $node->tagName );
+	}
+
+	/**
+	 * Whether the next output of a parent lands at the start of a Markdown
+	 * line: its output so far ends with a newline, or it has none yet and
+	 * is a block element (so its own output starts a line).
+	 *
+	 * Judged from the output rather than the previous sibling, so a node
+	 * that outputs nothing (a comment, <script>) in between doesn't hide the
+	 * line start.
+	 *
+	 * @param \DOMNode $container The parent.
+	 * @param string   $out       Its output so far.
+	 * @return bool
+	 */
+	private static function at_line_start( \DOMNode $container, string $out ): bool {
+		if ( '' === $out ) {
+			return self::is_block_element( $container );
+		}
+
+		return "\n" === substr( $out, -1 );
+	}
+
+	/**
+	 * Whether a node is one of BLOCK_ELEMENTS.
+	 *
+	 * @param \DOMNode $node Node to check.
+	 * @return bool
+	 */
+	private static function is_block_element( \DOMNode $node ): bool {
+		return $node instanceof \DOMElement && in_array( strtolower( $node->tagName ), self::BLOCK_ELEMENTS, true );
+	}
+
+	/**
+	 * Whether a child must start a new Markdown block (see end_block()).
+	 *
+	 * Any element that is or holds a code block does — an inline one too:
+	 * otherwise `prefix<ins><div><pre>…` (an inline wrapper between the text
+	 * and the block, where the inner convert_children() call has no output
+	 * of its own to end) still produced "prefix```" (Codex review G1-2).
+	 * The fence must start a line however that leaves a link or emphasis
+	 * around it.
+	 *
+	 * Any other block element does when its parent is a block too, but not
+	 * inside an inline element (<a>, <strong>, <span>, ...), where a blank
+	 * line would split the Markdown construct around it: a Custom HTML card
+	 * `<a href="…"><div>Title</div><div>Desc</div></a>` would become
+	 * "[Title", a new paragraph, "Desc](…)" (review R2-1). Those blocks run
+	 * on as before.
+	 *
+	 * @param \DOMNode $child     Child about to be converted.
+	 * @param \DOMNode $container Its parent.
+	 * @return bool
+	 */
+	private static function starts_new_block( \DOMNode $child, \DOMNode $container ): bool {
+		if ( ! $child instanceof \DOMElement ) {
+			return false;
+		}
+
+		if ( self::is_block_element( $child ) && self::is_block_element( $container ) ) {
+			return true;
+		}
+
+		return 'pre' === strtolower( $child->tagName ) || $child->getElementsByTagName( 'pre' )->length > 0;
+	}
+
+	/**
+	 * Ends the output so far with a blank line, so the block element about
+	 * to be appended starts a new Markdown block. Block elements only end
+	 * their own output with one; inline content right before one (a stray
+	 * <span> or text next to a <pre> in a Custom HTML block, a linked image
+	 * before its <figcaption>) would otherwise run into it, e.g. "stray ```"
+	 * — a fence that doesn't start its line, so every renderer, CommonMark
+	 * included, reads the code sample after it as Markdown and its
+	 * `<script>` as a raw element (Issue #81).
+	 *
+	 * @param string $out Output so far.
+	 * @return string
+	 */
+	private static function end_block( string $out ): string {
+		$out = rtrim( $out, ' ' );
+
+		if ( '' === $out || "\n\n" === substr( $out, -2 ) ) {
+			return $out;
+		}
+
+		return $out . ( "\n" === substr( $out, -1 ) ? "\n" : "\n\n" );
+	}
+
+	/**
+	 * Whether a child is a whitespace-only text node whose output would land
+	 * at the start of a Markdown line — the newlines `the_content` puts
+	 * between blocks (e.g. "<p>…</p>\n\n<pre>…</pre>", or the first and
+	 * last child of a core/group <div>), which convert_node() would turn
+	 * into a ' ' prefixed to the next block's first line.
+	 *
+	 * CommonMark allows up to three spaces of indentation there, but
+	 * Python-Markdown — even with its fenced_code/extra extension — only
+	 * recognizes a fence or an ATX heading at column 0: an indented fence
+	 * leaves the code to be parsed as Markdown, so a code sample's
+	 * `<script>` renders as a raw element there (Issue #81). Such
+	 * whitespace isn't displayed in HTML either, so it's dropped. Whitespace
+	 * in the middle of a line (`<em>a</em> <em>b</em>`) is kept.
+	 *
+	 * @param \DOMNode $child     Child about to be converted.
+	 * @param \DOMNode $container Its parent.
+	 * @param string   $out       The parent's output so far.
+	 * @return bool
+	 */
+	private static function is_line_start_whitespace( \DOMNode $child, \DOMNode $container, string $out ): bool {
+		return $child instanceof \DOMText
+			&& '' === trim( $child->wholeText, " \t\n\r\f" )
+			&& self::at_line_start( $container, $out );
 	}
 
 	/**
@@ -242,8 +461,13 @@ final class Markdown_Converter {
 				// alt is an arbitrary editable string, same as any DOMText
 				// run — without escaping, an alt like "x](/other) [y" would
 				// close this image's label early and start a second,
-				// unintended image/link (Codex review).
-				$alt = self::escape_text( trim( (string) $node->getAttribute( 'alt' ) ) );
+				// unintended image/link (Codex review). Its whitespace runs
+				// are collapsed the way a DOMText run's are: a newline in it
+				// split the label over two lines, and an alt of "x⏎~~~"
+				// opened a fence there that a `~~~` line in a code sample
+				// after it closed, leaving the rest of that sample's
+				// `<script>` outside any fence (Issue #84).
+				$alt = self::escape_text( trim( (string) preg_replace( '/\s+/', ' ', $node->getAttribute( 'alt' ) ) ) );
 				return '![' . $alt . '](' . self::markdown_link_destination( $src ) . ")\n\n";
 
 			case 'blockquote':
@@ -291,15 +515,49 @@ final class Markdown_Converter {
 	 * "arbitrary editable string next to syntax this plugin emits" problem,
 	 * just outside an HTML document this class is parsing.
 	 *
+	 * The text is plain text, i.e. already decoded (a DOMText value, or a
+	 * title/term name passed through html_entity_decode()): a literal `<`,
+	 * `>` or `&` here is a character the article actually contains, so it
+	 * must not reach the Markdown as raw HTML or a character reference
+	 * (Issue #79). Callers must not pass HTML-escaped text — `&amp;` would
+	 * come out as the literal text "&amp;".
+	 *
+	 * `<`/`>` become `&lt;`/`&gt;`, and `&` becomes `&amp;` only where it
+	 * starts a character reference (`&name;`, `&#123;`, `&#x1F;`), leaving
+	 * the far more common "Q&A"/"AT&T" readable. Character references
+	 * rather than backslash escapes: `\<`/`\&` are escapes only in
+	 * CommonMark — Markdown.pl, PHP Markdown and Python-Markdown leave
+	 * `\<script>` a raw <script> element — while every Markdown dialect
+	 * renders a character reference as its character. `<` is escaped
+	 * unconditionally because what follows it can't be checked per text
+	 * node: `&lt;<em></em>script&gt;` is the two runs "<" and "script>",
+	 * which only become `<script>` once concatenated. A reference split
+	 * across two text nodes (`&<span>copy;</span>`) is missed, but a
+	 * reference only ever renders as a character, never as markup.
+	 *
+	 * `{`/`}` are backslash-escaped too: Python-Markdown's attr_list (part
+	 * of its extra extension) reads a `{: ... }` at the end of a heading or
+	 * right after an inline element as that element's attributes, so a
+	 * literal `{: onclick=alert(1) }` became an event handler (Issue #82).
+	 * Unlike `\<`, `\{` is an escape in every dialect: CommonMark escapes
+	 * any ASCII punctuation, and Markdown.pl, PHP Markdown and
+	 * Python-Markdown all list `{`/`}` among their escapable characters.
+	 *
 	 * @param string $text Plain text.
 	 * @return string
 	 */
 	public static function escape_text( string $text ): string {
-		return str_replace(
-			array( '\\', '`', '*', '_', '[', ']' ),
-			array( '\\\\', '\\`', '\\*', '\\_', '\\[', '\\]' ),
+		$escaped = str_replace(
+			array( '\\', '`', '*', '_', '[', ']', '{', '}' ),
+			array( '\\\\', '\\`', '\\*', '\\_', '\\[', '\\]', '\\{', '\\}' ),
 			$text
 		);
+
+		// Before `<`/`>` are replaced, so the `&` of the `&lt;`/`&gt;` added
+		// below isn't itself escaped.
+		$escaped = (string) preg_replace( '/&(?=[A-Za-z][A-Za-z0-9]*;|#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};)/', '&amp;', $escaped );
+
+		return str_replace( array( '<', '>' ), array( '&lt;', '&gt;' ), $escaped );
 	}
 
 	/**
@@ -315,34 +573,62 @@ final class Markdown_Converter {
 	 * trusted to hand back a value free of the same characters (Copilot
 	 * review).
 	 *
+	 * ASCII tabs and newlines are removed first: the `<...>` form can't
+	 * contain a line ending, so an href of "img⏎src=x⏎onerror=alert(1)"
+	 * left the link unparsed and CommonMark read the destination as a raw
+	 * `<img onerror>` tag instead (Issue #84). Removing them doesn't change
+	 * where the link goes — the WHATWG URL parser, which browsers use,
+	 * removes every ASCII tab and newline from a URL before parsing it.
+	 *
 	 * @param string $url The href/src attribute value.
 	 * @return string
 	 */
 	public static function markdown_link_destination( string $url ): string {
+		$url = str_replace( array( "\t", "\n", "\r" ), '', $url );
+
 		return '<' . str_replace( array( '\\', '<', '>' ), array( '\\\\', '\\<', '\\>' ), $url ) . '>';
 	}
 
 	/**
 	 * Escapes a leading block-syntax marker at the very start of an
-	 * assembled line — a heading `#`, blockquote `>`, list `-`/`+`, or
+	 * assembled line — a heading `#`, blockquote `>`, list `-`/`+`, thematic
+	 * break `---` (a `-` followed by another), code fence `~~~`, or
 	 * ordered-list `1.`/`1)` — so literal text that happens to start with
 	 * one (e.g. a paragraph that is itself just the sentence "- reminder:
 	 * ...") isn't misread as that construct once emitted. escape_text()
 	 * can't do this itself: it runs per DOMText node, with no notion of
 	 * whether its text ends up at the start of the final rendered line —
 	 * this instead runs once on each fully assembled paragraph/list-item/
-	 * blockquote line, in convert_node()/convert_list().
+	 * blockquote line, in convert_node()/convert_list(), and on the inline
+	 * content convert_children() places at the start of a line (text or an
+	 * inline element directly in a <div>, or after a block or a <br>).
 	 *
 	 * Asterisk/underscore-based markers aren't handled here because
 	 * escape_text() already escapes every literal `*`/`_`, unconditionally
 	 * and everywhere, which already prevents them from being read as a
 	 * list marker or emphasis.
 	 *
+	 * A tilde fence `~~~` gets its first `~` as a character reference
+	 * instead: Python-Markdown doesn't treat `\~` as an escape. Text that
+	 * opened a fence would otherwise take the converter's own code block
+	 * that follows into it, and a `~~~` line in that code sample would
+	 * close it and put the rest of the sample — its `<script>` — outside
+	 * any fence (Codex review G3-2). Backtick fences need nothing here:
+	 * escape_text() already escapes every literal backtick.
+	 *
+	 * An ordered-list marker gets its `.`/`)` escaped ("1\. "), not the
+	 * digits: a backslash only escapes punctuation, so "\1. " showed the
+	 * backslash — now also on the "1. Install" lines after a <br> that
+	 * convert_children() escapes (Codex review G2-1).
+	 *
 	 * @param string $line One fully assembled line of output.
 	 * @return string
 	 */
 	private static function escape_line_start( string $line ): string {
-		return (string) preg_replace( '/^(#{1,6}(?=\s|$)|>|[-+](?=\s|$)|\d+[.)](?=\s|$))/', '\\\\$1', $line );
+		$line = (string) preg_replace( '/^(#{1,6}(?=\s|$)|>|\+(?=\s|$)|-(?=[\s-]|$))/', '\\\\$1', $line );
+		$line = (string) preg_replace( '/^~(?=~~)/', '&#126;', $line );
+
+		return (string) preg_replace( '/^(\d+)([.)])(?=\s|$)/', '$1\\\\$2', $line );
 	}
 
 	/**
@@ -354,11 +640,19 @@ final class Markdown_Converter {
 	 * that code into ordinary Markdown and starting a stray new block at
 	 * the original closing fence.
 	 *
+	 * Line endings are normalized to "\n" first: the code is still split on
+	 * "\n" afterwards (a blockquote prefixes each line with "> ", a table
+	 * cell turns each into a space), but every renderer also ends a line at
+	 * a lone "\r", so code containing one (`&#13;` survives kses and
+	 * the_content) left the rest of that line outside the quote's fence or
+	 * split the table row, and its `<img onerror>` rendered as raw HTML
+	 * (Issue #84 review R1-1).
+	 *
 	 * @param string $code Raw <pre> text content.
 	 * @return string
 	 */
 	private static function render_code_fence( string $code ): string {
-		$code = trim( $code, "\n" );
+		$code = trim( (string) preg_replace( '/\r\n?/', "\n", $code ), "\n" );
 
 		$fence = str_repeat( '`', max( 3, self::longest_backtick_run( $code ) + 1 ) );
 
@@ -375,11 +669,19 @@ final class Markdown_Converter {
 	 * backtick additionally needs a padding space on that side so the
 	 * delimiter itself isn't misread as touching the code's own backtick.
 	 *
+	 * Each line ending in the code becomes a space, so the span stays on one
+	 * line: a newline let the line after it start Markdown syntax of its
+	 * own (in a heading, it ended the heading there), and a blank line
+	 * ended the paragraph, so the span never closed and its `<img onerror>`
+	 * rendered as raw HTML in every renderer, CommonMark included (Issue
+	 * #84). CommonMark itself shows a line ending in a code span as a space,
+	 * so this doesn't change what the code looks like.
+	 *
 	 * @param string $code Raw inline <code> text content.
 	 * @return string
 	 */
 	private static function render_inline_code( string $code ): string {
-		$code = trim( $code );
+		$code = (string) preg_replace( '/\r\n?|\n/', ' ', trim( $code ) );
 
 		$delimiter = str_repeat( '`', max( 1, self::longest_backtick_run( $code ) + 1 ) );
 		$padding   = ( '' !== $code && ( '`' === $code[0] || '`' === substr( $code, -1 ) ) ) ? ' ' : '';
@@ -518,12 +820,13 @@ final class Markdown_Converter {
 
 	/**
 	 * Escapes characters that would otherwise break a Markdown table cell's
-	 * `|`-delimited structure.
+	 * `|`-delimited structure. A "\r" ends the row's line just as "\n" does
+	 * (Issue #84 review R1-1).
 	 *
 	 * @param string $text Cell text.
 	 * @return string
 	 */
 	private static function escape_table_cell( string $text ): string {
-		return str_replace( array( "\n", '|' ), array( ' ', '\\|' ), $text );
+		return str_replace( array( "\r", "\n", '|' ), array( ' ', ' ', '\\|' ), $text );
 	}
 }
