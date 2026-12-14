@@ -2,8 +2,8 @@
 Contributors:      shinobiashi
 Tags:               faq, knowledge-base, glossary, search, structured-data
 Requires at least:  6.9
-Tested up to:       7.1
-Stable tag:         1.0.3
+Tested up to:       7.2
+Stable tag:         1.0.4
 Requires PHP:       8.2
 License:            GPLv2 or later
 License URI:        https://www.gnu.org/licenses/gpl-2.0.html
@@ -110,6 +110,11 @@ No. SAAI Knowledge does not call any external API or service; all processing hap
 
 == Changelog ==
 
+= 1.0.4 =
+* Fixed: in the Markdown versions of your content (`?format=markdown` and the RAG export's `content_markdown`), a code block inside a quote, a link, bold or italic text, the summary of a Details block, or a heading is now written as inline code on one line. Python-Markdown doesn't read a fenced code block inside a quote even with its fenced_code or extra extension; inside a link or emphasized text, the rest of the link or emphasis kept the code block from closing; and at the very start of a link or a heading, no Markdown library read it as a code block. Either way, HTML in a code sample with a blank line, such as `<script>`, was rendered as HTML. Line breaks in such code now show as spaces, as they already did in a list item or a table cell. Run one full export to refresh records you have already imported; cached Markdown pages update on their own within a day.
+* Fixed: Editors, Authors, and Contributors can now open the FAQ, Knowledge Base, and Glossary lists in the admin. They got "Sorry, you are not allowed to access this page." there, because WordPress checked those lists against the permission of the SAAI Knowledge menu itself, which only Administrators had. The Settings and RAG Export screens are still for Administrators only.
+* Fixed: the Categories and Tags screens are now in the SAAI Knowledge admin menu, for Administrators and Editors. They were missing from it, so the only way to reach them, and to set a category's display order, was to type their address.
+
 = 1.0.3 =
 * Fixed: Authors and Contributors can now choose a category in the FAQ List block's settings. The list of categories was requested in a way that requires permission to manage categories, so for these roles it silently showed only "All categories".
 * Fixed: the `content_plain` field of the RAG export (the REST endpoint and the admin download) now contains the characters themselves instead of HTML character references such as `&amp;` or `&#8217;`. Records you have already imported through incremental sync (`modified_after`) keep the old text until their post is updated, so run one full export to refresh them. Text such as `<script>` written in a post now appears as those characters, so escape `content_plain` (as you already would `title`) before inserting it into HTML.
@@ -136,6 +141,9 @@ No. SAAI Knowledge does not call any external API or service; all processing hap
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.0.4 =
+Editors, Authors, and Contributors can now open the FAQ, Knowledge Base, and Glossary lists, and Categories and Tags are now in the SAAI Knowledge menu. Code blocks in quotes, links, or headings no longer render as HTML in the Markdown and RAG export. If you use the RAG export, run one full export.
 
 = 1.0.3 =
 Security and reliability fixes: tooltips no longer reveal password-protected glossary terms, a glossary definition can no longer blank the page, and the Markdown and RAG export output no longer renders post text as HTML. Recommended for all sites. If you use the RAG export, run one full export.
