@@ -3,7 +3,7 @@ Contributors:      shinobiashi
 Tags:               faq, knowledge-base, glossary, search, structured-data
 Requires at least:  6.9
 Tested up to:       7.2
-Stable tag:         1.0.4
+Stable tag:         1.0.5
 Requires PHP:       8.2
 License:            GPLv2 or later
 License URI:        https://www.gnu.org/licenses/gpl-2.0.html
@@ -110,6 +110,9 @@ No. SAAI Knowledge does not call any external API or service; all processing hap
 
 == Changelog ==
 
+= 1.0.5 =
+* Fixed: in the Markdown versions of your content (`?format=markdown` and the RAG export's `content_markdown`), inline code that directly follows other inline code, or a code block that directly follows inline code in a list item, is now separated from it by a space. Their backticks ran together, so none of them closed, and HTML in the code, such as `<script>`, was rendered as HTML. Inline code that contains two or more backticks in a row and starts a line is now preceded by a space written as the character reference `&#32;`, which isn't displayed: Python-Markdown's fenced_code extension could read such a line, for example one ending in `}`, as the start of a code block, so HTML in the code block that followed was rendered as HTML. The control characters U+0002 and U+0003 (for example, written in a post as `&#2;`) are now removed from text and code, because Python-Markdown deletes them before reading the Markdown: placed at the start of a line or between backticks, they got around the escaping above and the escaping of lines such as ~~~ (1.0.3). Run one full export to refresh records you have already imported; cached Markdown pages update on their own within a day.
+
 = 1.0.4 =
 * Fixed: in the Markdown versions of your content (`?format=markdown` and the RAG export's `content_markdown`), a code block inside a quote, a link, bold or italic text, the summary of a Details block, or a heading is now written as inline code on one line. Python-Markdown doesn't read a fenced code block inside a quote even with its fenced_code or extra extension; inside a link or emphasized text, the rest of the link or emphasis kept the code block from closing; and at the very start of a link or a heading, no Markdown library read it as a code block. Either way, HTML in a code sample with a blank line, such as `<script>`, was rendered as HTML. Line breaks in such code now show as spaces, as they already did in a list item or a table cell. Run one full export to refresh records you have already imported; cached Markdown pages update on their own within a day.
 * Fixed: Editors, Authors, and Contributors can now open the FAQ, Knowledge Base, and Glossary lists in the admin. They got "Sorry, you are not allowed to access this page." there, because WordPress checked those lists against the permission of the SAAI Knowledge menu itself, which only Administrators had. The Settings and RAG Export screens are still for Administrators only.
@@ -141,6 +144,9 @@ No. SAAI Knowledge does not call any external API or service; all processing hap
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.0.5 =
+Code samples no longer render as HTML in the Markdown and RAG export when inline code directly follows other inline code, a code block directly follows inline code in a list item, or inline code with two or more backticks in a row starts a line. If you use the RAG export, run one full export.
 
 = 1.0.4 =
 Editors, Authors, and Contributors can now open the FAQ, Knowledge Base, and Glossary lists, and Categories and Tags are now in the SAAI Knowledge menu. Code blocks in quotes, links, or headings no longer render as HTML in the Markdown and RAG export. If you use the RAG export, run one full export.
