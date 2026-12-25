@@ -3,7 +3,7 @@ Contributors:      shinobiashi
 Tags:               faq, knowledge-base, glossary, search, structured-data
 Requires at least:  6.9
 Tested up to:       7.2
-Stable tag:         1.0.5
+Stable tag:         1.1.0
 Requires PHP:       8.2
 License:            GPLv2 or later
 License URI:        https://www.gnu.org/licenses/gpl-2.0.html
@@ -42,7 +42,8 @@ SAAI Knowledge adds three purpose-built content types to WordPress — FAQ, Know
 * Every FAQ/KB/Glossary page is available as clean Markdown via `?format=markdown`
 * A Markdown index of your whole knowledge base, published for AI crawlers
 * If you run Yoast SEO, Rank Math, or All in One SEO, SAAI Knowledge fills in their llms.txt descriptions for these pages automatically
-* A REST export endpoint with incremental sync (`modified_after`), plus a full-dump JSONL/CSV download from the admin screen — ideal for feeding a support chatbot or RAG index
+* A REST export endpoint with incremental sync (`modified_after`) and cursor paging, plus a full-dump JSONL/CSV download from the admin screen — ideal for feeding a support chatbot or RAG index
+* A second REST endpoint lists the content that is no longer public (trashed, deleted, unpublished, or password-protected), so an incremental sync can remove it from your index too
 * The Markdown output, llms.txt index, and SEO-plugin integration are controlled by a single setting; the REST export endpoint and admin download aren't affected by it and are always available (the REST endpoint only ever returns already-public content; the admin download requires the same capability as the rest of Settings)
 
 = Extensible =
@@ -110,6 +111,16 @@ No. SAAI Knowledge does not call any external API or service; all processing hap
 
 == Changelog ==
 
+= 1.1.0 =
+* Added: the RAG export REST endpoint can now be paged with a `cursor`. Each response has a `next_cursor` (with `format=jsonl`, the `X-SAAI-Next-Cursor` header): pass it back as `cursor` for the next page, until there is none. With `page`, content that was updated while a sync was running could make the next page skip an item that hadn't been exported yet, and incremental sync didn't pick it up later either. `page` still works, but use `cursor` for any sync of more than one page. Content that becomes public while a sync by `cursor` is running (a scheduled post, for example) comes at the end of that sync, after everything else, so the last records of a sync are not in `updated_at` order and an item can come twice. For the next incremental sync, set `modified_after` to a few minutes before the time the previous one started, and de-duplicate by `id`.
+* Added: a REST endpoint that lists the content that is no longer public, so an incremental sync of the RAG export can remove it: `GET /wp-json/saai-knowledge/v1/export/deleted`. It takes the same `types`, `modified_after`, `cursor`, `per_page`, and `format` parameters as the export, and returns the ID, type, and time of each FAQ, Knowledge Base article, or glossary term that was trashed, deleted, unpublished, or password-protected. Until now such content just stopped appearing in the export, which a client couldn't tell from "not changed", so a chatbot could keep giving an answer you had withdrawn. The list goes back 90 days at most: each response has a `complete_since` time (with `format=jsonl`, the `X-SAAI-Complete-Since` header), and when your `modified_after` is earlier than that, run one full export instead. The times of this endpoint are in UTC and end in `Z`. It starts when you update to this version, so run one full export after updating. The plugin keeps this list in a database table of its own, which is removed with the rest of the data when "Delete data on uninstall" is on.
+* Changed: in the RAG export, `updated_at` now ends with `Z` (`2026-12-23T04:05:06Z`, was `2026-12-23T04:05:06`), in the REST endpoint and in the JSONL and CSV downloads. It was UTC before and is the same time now, written the way the new list of removed content writes its times, so that it is not read as local time. If your client reads `updated_at` with a fixed format, update it. `modified_after` takes either form, as before.
+* Fixed: the RAG export's incremental sync (`modified_after`) now includes content that became public without a new modified date: a scheduled post published at its time, and a post created with an earlier date (by an import, for example). A client that had synced in the meantime never received them. They keep their own `updated_at`.
+* Fixed: on a site whose timezone has daylight saving time, the RAG export's `updated_at` was an hour late for content last modified during one hour a year: the UTC hour that has the clock time the site skips when daylight saving time begins.
+* Fixed: with `format=jsonl`, the RAG export now sends its CORS headers when a web page on another site requests it. They were left out because the records were sent first, so the browser blocked the response.
+* Fixed: when the database query fails, the RAG export now returns an error instead of an empty result, which looked like there was nothing to export.
+* Fixed: the RAG export's JSONL and CSV downloads on the admin screen no longer need more memory the more content there is, which could make them fail on a site with thousands of items. The file is now put together in the server's temporary directory, 200 items at a time, and sent once it is complete. Its content is the same.
+
 = 1.0.5 =
 * Fixed: in the Markdown versions of your content (`?format=markdown` and the RAG export's `content_markdown`), inline code that directly follows other inline code, or a code block that directly follows inline code in a list item, is now separated from it by a space. Their backticks ran together, so none of them closed, and HTML in the code, such as `<script>`, was rendered as HTML. Inline code that contains two or more backticks in a row and starts a line is now preceded by a space written as the character reference `&#32;`, which isn't displayed: Python-Markdown's fenced_code extension could read such a line, for example one ending in `}`, as the start of a code block, so HTML in the code block that followed was rendered as HTML. The control characters U+0002 and U+0003 (for example, written in a post as `&#2;`) are now removed from text and code, because Python-Markdown deletes them before reading the Markdown: placed at the start of a line or between backticks, they got around the escaping above and the escaping of lines such as ~~~ (1.0.3). Run one full export to refresh records you have already imported; cached Markdown pages update on their own within a day.
 
@@ -144,6 +155,9 @@ No. SAAI Knowledge does not call any external API or service; all processing hap
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.1.0 =
+If you use the RAG export, run one full export after updating, and page with the new cursor parameter: with page, content updated during a sync can make it skip other items. If your client reads updated_at with a fixed format, update it: it now ends with Z. New: a list of content no longer public.
 
 = 1.0.5 =
 Code samples no longer render as HTML in the Markdown and RAG export when inline code directly follows other inline code, a code block directly follows inline code in a list item, or inline code with two or more backticks in a row starts a line. If you use the RAG export, run one full export.
